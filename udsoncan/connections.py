@@ -517,6 +517,9 @@ class PythonIsoTpConnection(BaseConnection):
     def empty_txqueue(self) -> None:
         return self.subconn.empty_txqueue()
 
+    def transport_error(self, error: Exception) -> None:
+        self.subconn.transport_error(error)
+
 
 class PythonIsoTpV2Connection(BaseConnection):
 
@@ -572,10 +575,13 @@ class PythonIsoTpV2Connection(BaseConnection):
         self.isotp_layer.stop_sending()
         self.isotp_layer.clear_tx_queue()
 
+    def transport_error(self, error: Exception) -> None:
+        raise NotImplementedError("transport_error is only supported on PythonIsoTpV1Connection")
+
 
 class PythonIsoTpV1Connection(BaseConnection):
     toIsoTPQueue: "queue.Queue[Union[bytearray, bytes]]"
-    fromIsoTPQueue: "queue.Queue[Union[bytearray, bytes]]"
+    fromIsoTPQueue: "queue.Queue[Union[bytearray, bytes, Exception]]"
     rxthread: Optional[threading.Thread]
     exit_requested: bool
     opened: bool
@@ -631,10 +637,15 @@ class PythonIsoTpV1Connection(BaseConnection):
 
         try:
             frame = self.fromIsoTPQueue.get(block=True, timeout=timeout)
+            if isinstance(frame, Exception):
+                raise frame
             # isotp.protocol.TransportLayer uses bytearray. udsoncan is strict on bytes format
             return bytes(frame)
         except queue.Empty:
             raise TimeoutException(timeout)
+
+    def transport_error(self, error: Exception) -> None:
+        self.fromIsoTPQueue.put(error)
 
     def empty_rxqueue(self) -> None:
         while not self.fromIsoTPQueue.empty():
