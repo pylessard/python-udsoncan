@@ -278,6 +278,31 @@ class TestPythonIsoTpConnection(UdsTest):
         self.vcan0_bus.shutdown()
 
 
+class TestPythonIsoTpV1TransportError(UdsTest):
+    def test_transport_error_propagates(self):
+        from unittest.mock import MagicMock, patch
+        import udsoncan.connections as connections
+        from udsoncan.connections import PythonIsoTpV1Connection
+
+        class FakeTransportLayerLogic:
+            pass
+
+        fake_isotp = MagicMock()
+        fake_isotp.TransportLayerLogic = FakeTransportLayerLogic
+
+        with patch.object(connections, 'isotp', fake_isotp, create=True):
+            layer = FakeTransportLayerLogic()
+            conn = PythonIsoTpV1Connection(layer, name='unittest')
+            conn.opened = True
+
+            err = RuntimeError('isotp flow control timeout')
+            conn.transport_error(err)
+
+            with self.assertRaises(RuntimeError) as ctx:
+                conn.specific_wait_frame(timeout=0.1)
+            self.assertIs(ctx.exception, err)
+
+
 @unittest.skipIf(_AISOTP_POSSIBLE == False, "aisotp module is not present.")
 class TestSyncAioIsotpConnection(UdsTest):
 
