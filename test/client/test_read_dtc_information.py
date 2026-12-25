@@ -4197,3 +4197,24 @@ class TestTeportUserDefMemoryDTCExtDataRecordByDTCNumber(ClientServerTest): # Su
         with self.assertRaises(ValueError):
             self.udsclient.config['extended_data_size'] = {0x123456 : -1}
             self.udsclient.get_user_defined_dtc_extended_data_by_dtc_number(dtc=0x123456, record_number=0x99, memory_selection=0x88)
+
+import unittest
+
+class TestCheckSubfunctionValid(unittest.TestCase):
+    def test_known_subfunction_is_accepted(self):
+        ReadDTCInformation.check_subfunction_valid(
+            ReadDTCInformation.Subfunction.reportDTCByStatusMask)
+        ReadDTCInformation.check_subfunction_valid(
+            ReadDTCInformation.Subfunction.reportWWHOBDDTCByMaskRecord)
+
+    def test_unknown_subfunction_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Unknown subfunction : 0x7f'):
+            ReadDTCInformation.check_subfunction_valid(0x7F)
+
+    def test_bool_subfunction_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Subfunction must be a valid integer'):
+            ReadDTCInformation.check_subfunction_valid(True)
+
+    def test_make_request_rejects_unknown_subfunction(self):
+        with self.assertRaisesRegex(ValueError, 'Unknown subfunction : 0x7f'):
+            ReadDTCInformation.make_request(0x7F)
