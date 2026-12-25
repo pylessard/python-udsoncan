@@ -294,6 +294,18 @@ class TestClient(ClientServerTest):
             resp = self.udsclient.tester_present()
             self.assertIsNotNone(resp)
 
+    def test_suppress_positive_response_wait_nrc_case6(self):
+        self.conn.touserqueue.get(timeout=0.2)
+        self.conn.fromuserqueue.put(b"\x7E\x00")
+
+    def _test_suppress_positive_response_wait_nrc_case6(self):
+        # Case 6 - Positive response received although suppression was
+        # requested and we waited for a negative response (issue #247)
+        req = Request(service=services.TesterPresent, subfunction=0)
+        with self.assertRaises(UnexpectedResponseException):
+            with self.udsclient.suppress_positive_response(wait_nrc=True):
+                self.udsclient.send_request(req)
+
     def test_nrc78_callback(self):
         request = self.conn.touserqueue.get(timeout=0.2)
         self.conn.fromuserqueue.put(b"\x7F\x3E\x78")
