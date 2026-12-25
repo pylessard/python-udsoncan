@@ -2759,14 +2759,14 @@ class TestreportWWHOBDDTCWithPermanentStatus(ClientServerTest):   # Subfn = 0x16
 
         self.assertEqual(dtc.id, 0x123456)
         self.assertEqual(dtc.status.get_byte_as_int(), 0x33)
-        self.assertEqual(dtc.severity.get_byte_as_int(), 0x20)
+        self.assertEqual(dtc.severity.get_byte_as_int(), 0)
 
         self.assertEqual(len(dtc.extended_data), 0)
 
     def test_single_data(self):
         request = self.conn.touserqueue.get(timeout=0.2)
         self.assertEqual(request, b'\x19' + self.sb + bytes([0xAB]))
-        self.conn.fromuserqueue.put(b'\x59'  + self.sb + bytes([0xAB, 0x7E, 0x4, 0x20, 0x12, 0x34, 0x56, 0x33]))
+        self.conn.fromuserqueue.put(b'\x59'  + self.sb + bytes([0xAB, 0x7E, 0x4, 0x12, 0x34, 0x56, 0x33]))
 
     def _test_single_data(self):
         response = self.udsclient.get_wwh_obd_dtc_with_permanent_status(functional_group_id=0xAB)
@@ -2792,14 +2792,14 @@ class TestreportWWHOBDDTCWithPermanentStatus(ClientServerTest):   # Subfn = 0x16
 
         self.assertEqual(dtc.id, 0x123456)
         self.assertEqual(dtc.status.get_byte_as_int(), 0x78)
-        self.assertEqual(dtc.severity.get_byte_as_int(), 0xA0)
+        self.assertEqual(dtc.severity.get_byte_as_int(), 0)
         self.assertEqual(len(dtc.extended_data), 0)
 
         dtc = response.service_data.dtcs[1]
 
         self.assertEqual(dtc.id, 0x112233)
         self.assertEqual(dtc.status.get_byte_as_int(), 0x44)
-        self.assertEqual(dtc.severity.get_byte_as_int(), 0xE0)
+        self.assertEqual(dtc.severity.get_byte_as_int(), 0)
         self.assertEqual(len(dtc.extended_data), 0)
 
 
@@ -2807,8 +2807,8 @@ class TestreportWWHOBDDTCWithPermanentStatus(ClientServerTest):   # Subfn = 0x16
         request = self.conn.touserqueue.get(timeout=0.2)
         self.assertEqual(request, b'\x19' + self.sb + bytes([0xAB]))
         self.conn.fromuserqueue.put(b'\x59'  + self.sb + bytes([0xAB, 0x7E, 0x4])
-                                + bytes([0xA0, 0x12, 0x34, 0x56, 0x78])
-                                + bytes([0xE0, 0x11, 0x22, 0x33, 0x44]))
+                                + bytes([0x12, 0x34, 0x56, 0x78])
+                                + bytes([0x11, 0x22, 0x33, 0x44]))
 
     def _test_multiple_data(self):
         response = self.udsclient.get_wwh_obd_dtc_with_permanent_status(functional_group_id=0xAB)
@@ -2821,7 +2821,37 @@ class TestreportWWHOBDDTCWithPermanentStatus(ClientServerTest):   # Subfn = 0x16
     
     def _test_unexpected_functional_group_id(self):
         with self.assertRaises(UnexpectedResponseException):
-            self.udsclient.get_wwh_obd_dtc_with_permanent_status(functional_group_id=0xAB)        
+            self.udsclient.get_wwh_obd_dtc_with_permanent_status(functional_group_id=0xAB)
+
+    # Five records are 20 bytes, which is also a multiple of 5
+    def test_five_records(self):
+        records = b''.join(bytes([0x10 + i, 0x20 + i, 0x30 + i, 0x08]) for i in range(5))
+        self.wait_request_and_respond(b'\x59' + self.sb + bytes([0xAB, 0x7E, 0x4]) + records)
+
+    def _test_five_records(self):
+        response = self.udsclient.get_wwh_obd_dtc_with_permanent_status(functional_group_id=0xAB)
+        self.assertEqual([dtc.id for dtc in response.service_data.dtcs], [0x102030, 0x112131, 0x122232, 0x132333, 0x142434])
+        self.assertEqual([dtc.status.get_byte_as_int() for dtc in response.service_data.dtcs], [0x08] * 5)
+
+    def test_zero_padding(self):
+        data = b'\x59' + self.sb + bytes([0xAB, 0x7E, 0x4, 0x12, 0x34, 0x56, 0x33])
+        for i in range(8):
+            self.wait_request_and_respond(data + b'\x00' * (i + 1))
+
+    def _test_zero_padding(self):
+        for i in range(8):
+            response = self.udsclient.get_wwh_obd_dtc_with_permanent_status(functional_group_id=0xAB)
+            self.assertEqual([dtc.id for dtc in response.service_data.dtcs], [0x123456])
+            self.assertEqual(response.service_data.dtc_count, 1)
+
+    def test_zero_padding_not_tolerated(self):
+        self.wait_request_and_respond(b'\x59' + self.sb + bytes([0xAB, 0x7E, 0x4, 0x12, 0x34, 0x56, 0x33, 0x00]))
+
+    def _test_zero_padding_not_tolerated(self):
+        self.udsclient.config['tolerate_zero_padding'] = False
+        with self.assertRaises(InvalidResponseException):
+            self.udsclient.get_wwh_obd_dtc_with_permanent_status(functional_group_id=0xAB)
+
 
 class TestreportDTCExtDataRecordByRecordNumber(ClientServerTest):   # Subfn = 0x16
     sb = struct.pack('B', 0x16)
