@@ -181,18 +181,18 @@ class ReadDTCInformation(BaseService):
 
     @classmethod
     def check_subfunction_valid(cls, subfunction: int, standard_version: int = latest_standard) -> None:
+        if isinstance(subfunction, bool):
+            raise ValueError('Subfunction must be a valid integer')
         tools.validate_int(subfunction, min=1, max=0xFF, name='Subfunction')
         if standard_version not in valid_standards:
             raise ValueError(f"Standard version {standard_version} is not valid")
 
-        vlist = vars(cls)
-        ok = True
-        for v in vlist:
-            if isinstance(v, int) and v == subfunction:
-                ok = False
-                break
-        if not ok:
-            raise ValueError('Unknown subfunction : 0x%02x', subfunction)
+        known_subfunctions = [
+            value for value in vars(cls.Subfunction).values()
+            if isinstance(value, int) and not isinstance(value, bool)
+        ]
+        if subfunction not in known_subfunctions:
+            raise ValueError('Unknown subfunction : 0x%02x' % subfunction)
 
         # These subfunction have been added in the 2020 version of the standard
         subfunction_disallow_map:Dict[int, List[int]] = {
