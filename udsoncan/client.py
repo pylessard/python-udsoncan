@@ -2340,7 +2340,13 @@ class Client:
         response.original_request = request
 
         if spr_used:
-            return None
+            # We only waited because wait_nrc was set, and a positive
+            # response is exactly what suppression asked the server
+            # not to send.
+            raise UnexpectedResponseException(
+                response,
+                "Positive response received although suppressPositiveResponse "
+                "was requested for service %s" % request.service.get_name())
 
         return response
 
