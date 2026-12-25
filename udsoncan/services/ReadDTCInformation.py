@@ -937,6 +937,7 @@ class ReadDTCInformation(BaseService):
                 response.service_data.severity_availability = Dtc.Severity.from_byte(response.data[3])
                 response.service_data.dtc_format = response.data[4]
                 remaining_bytes = response.data[5:]
+                record_size = 5  # DTCSeverity (1) + DTC ID (3) + Status (1)
             elif subfunction == ReadDTCInformation.Subfunction.reportWWHOBDDTCWithPermanentStatus:
                 if len(response.data) < 4:
                     raise InvalidResponseException(response, 'Incomplete response from server.')
@@ -945,6 +946,7 @@ class ReadDTCInformation(BaseService):
                 response.service_data.status_availability = Dtc.Status.from_byte(response.data[2])
                 response.service_data.dtc_format = response.data[3]
                 remaining_bytes = response.data[4:]
+                record_size = 4  # DTC ID (3) + Status (1). No severity byte for this subfunction
             else:
                 raise NotImplementedError("Unreachable code")
 
@@ -953,16 +955,28 @@ class ReadDTCInformation(BaseService):
             if response.service_data.dtc_format not in [Dtc.Format.SAE_J2012_DA_DTCFormat_04, Dtc.Format.SAE_J1939_73]:
                 raise InvalidResponseException(response, "DTCFormatIdentifier returned by the server is not one of the following: SAE_J2012-DA_DTCFormat_04 (4), SAE_J1939-73_DTCFormat(2). Got 0x%02x" % response.service_data.dtc_format)
 
-            if len(remaining_bytes) % 5 != 0:
-                raise InvalidResponseException(response, 'Incomplete response from server. Remaining bytes must be a multiple of 5')
+            has_severity = subfunction == ReadDTCInformation.Subfunction.reportWWHOBDDTCByMaskRecord
+
+            partial_length = len(remaining_bytes) % record_size
+            if partial_length != 0 and not has_severity and tolerate_zero_padding:
+                if remaining_bytes[-partial_length:] == b'\x00' * partial_length:
+                    remaining_bytes = remaining_bytes[:-partial_length]
+
+            if len(remaining_bytes) % record_size != 0:
+                raise InvalidResponseException(response, 'Incomplete response from server. Remaining bytes must be a multiple of %d' % record_size)
 
             while remaining_bytes:
-                severity = remaining_bytes[0]
-                dtc = Dtc(struct.unpack('>L', b'\x00' + remaining_bytes[1:4])[0])
-                status_of_dtc = Dtc.Status.from_byte(remaining_bytes[4])
-                dtc.severity.set_byte(severity)
-                dtc.status = status_of_dtc
-                remaining_bytes = remaining_bytes[5:]
+                record = remaining_bytes[:record_size]
+                remaining_bytes = remaining_bytes[record_size:]
+                if has_severity:
+                    dtc = Dtc(struct.unpack('>L', b'\x00' + record[1:4])[0])
+                    dtc.severity.set_byte(record[0])
+                    dtc.status = Dtc.Status.from_byte(record[4])
+                elif record == b'\x00' * record_size and ignore_all_zero_dtc:
+                    continue
+                else:
+                    dtc = Dtc(struct.unpack('>L', b'\x00' + record[0:3])[0])
+                    dtc.status.set_byte(record[3])
                 response.service_data.dtcs.append(dtc)
 
             response.service_data.dtc_count = len(response.service_data.dtcs)
