@@ -44,6 +44,7 @@ class Dtc:
         EMISSIONS_SYSTEM_GROUP = 0x33
         SAFETY_SYSTEM_GROUP = 0xD0
         VOBD_SYSTEM = 0xFE
+        ALL_FUNCTIONAL_SYSTEM_GROUPS = 0xFF
 
     # DTC Status byte
     # This byte is an 8-bit flag indicating how much we are sure that a DTC is active.

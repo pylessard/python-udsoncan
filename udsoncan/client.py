@@ -1394,7 +1394,7 @@ class Client:
 
         :Effective configuration: ``exception_on_<type>_response`` ``tolerate_zero_padding`` ``ignore_all_zero_dtc``
 
-        :param functional_group_id: Functional Group ID to search for (FGID) (0x00 to 0xFE) :ref:`Dtc.FunctionalGroupIdentifiers<DTC_FunctionalGroupIdentifiers>` 
+        :param functional_group_id: Functional Group ID to search for (FGID) (0x00 to 0xFF, where 0xFF means all functional system groups) :ref:`Dtc.FunctionalGroupIdentifiers<DTC_FunctionalGroupIdentifiers>` 
         :type functional_group_id: int
 
         :param status_mask: The status mask against which the DTCs are tested. 
@@ -1420,7 +1420,7 @@ class Client:
 
         :Effective configuration: ``exception_on_<type>_response`` ``tolerate_zero_padding`` ``ignore_all_zero_dtc``
 
-        :param functional_group_id: Functional Group ID to search for (FGID) (0x00 to 0xFE) :ref:`Dtc.FunctionalGroupIdentifiers<DTC_FunctionalGroupIdentifiers>` 
+        :param functional_group_id: Functional Group ID to search for (FGID) (0x00 to 0xFF, where 0xFF means all functional system groups) :ref:`Dtc.FunctionalGroupIdentifiers<DTC_FunctionalGroupIdentifiers>` 
         :type functional_group_id: int
 
 
