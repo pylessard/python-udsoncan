@@ -1,5 +1,4 @@
 __all__ = ['Filesize']
-import math
 
 from typing import Optional
 
@@ -63,7 +62,7 @@ class Filesize:
 
             if compressed is not None:
                 width_value = max(width_value, compressed)
-            width = math.ceil(math.log2(width_value + 1) / 8)
+            width = (width_value.bit_length() + 7) // 8
 
         self.uncompressed = uncompressed
         self.compressed = compressed
