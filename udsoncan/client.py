@@ -2228,12 +2228,7 @@ class Client:
         else:
             overall_timeout = timeout
             single_request_timeout = timeout
-        respect_overall_timeout = True
-        if overall_timeout is None:
-            respect_overall_timeout = False
-        using_p2_star = False  # Will switch to true when Nrc 0x78 will be received the first time.
-
-        self.conn.empty_rxqueue()
+        self.conn.prepare_request()
         self.logger.debug("Sending request to server")
         override_suppress_positive_response = False
         if self.suppress_positive_response.enabled == True and request.service.use_subfunction():
@@ -2248,6 +2243,22 @@ class Client:
         if self.suppress_positive_response.enabled and not request.service.use_subfunction():
             self.logger.warning('SuppressPositiveResponse cannot be used for service %s. Ignoring' % (request.service.get_name()))
 
+        try:
+            return self._send_request_and_wait(request, payload, overall_timeout,
+                                               single_request_timeout, override_suppress_positive_response)
+        except NegativeResponseException:
+            # A terminal UDS negative response is a completed exchange.
+            raise
+        except Exception:
+            self.conn.request_aborted()
+            raise
+
+    def _send_request_and_wait(self, request: Request, payload: bytes,
+                               overall_timeout: Optional[float], single_request_timeout: float,
+                               override_suppress_positive_response: bool) -> Optional[Response]:
+        assert request.service is not None
+        respect_overall_timeout = overall_timeout is not None
+        using_p2_star = False
         self.conn.send(payload)
 
         spr_used = request.suppress_positive_response or override_suppress_positive_response
@@ -2257,7 +2268,7 @@ class Client:
             return None
 
         done_receiving = False
-        if respect_overall_timeout:
+        if overall_timeout is not None:
             overall_timeout_time = time.monotonic() + overall_timeout
 
         timed_out = False
@@ -2281,6 +2292,7 @@ class Client:
 
             if timed_out or recv_payload is None:
                 if spr_used:
+                    self.conn.request_aborted()
                     return None
                 if timeout_type_used == 'single_request':
                     raise TimeoutException(single_request_timeout, 'P2* timeout' if using_p2_star else 'P2 timeout')
