@@ -294,6 +294,22 @@ class TestClient(ClientServerTest):
             resp = self.udsclient.tester_present()
             self.assertIsNotNone(resp)
 
+    def test_negative_response_with_positive_response_code_is_invalid(self):
+        self.wait_request_and_respond(b"\x7F\x3E\x00")
+
+    def _test_negative_response_with_positive_response_code_is_invalid(self):
+        with self.assertRaises(InvalidResponseException):
+            self.udsclient.tester_present()
+
+    def test_unknown_negative_response_code_from_server(self):
+        response = Response(service=services.TesterPresent, code=0xF1)
+        self.wait_request_and_respond(response.get_payload())
+
+    def _test_unknown_negative_response_code_from_server(self):
+        with self.assertRaises(NegativeResponseException) as handle:
+            self.udsclient.tester_present()
+        self.assertEqual(handle.exception.response.code, 0xF1)
+
     def test_nrc78_callback(self):
         request = self.conn.touserqueue.get(timeout=0.2)
         self.conn.fromuserqueue.put(b"\x7F\x3E\x78")

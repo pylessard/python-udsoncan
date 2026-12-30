@@ -95,6 +95,40 @@ class TestResponse(UdsTest):
         self.assertEqual(response.code, 0x10)
         self.assertEqual(response.data, b'\x12\x34\x56\x78')
 
+    def test_only_zero_code_is_positive(self):
+        for code in (0x01, 0x10, 0x78, 0x7F, 0x80, 0xF0, 0xF1, 0xFE, 0xFF):
+            with self.subTest(code=code):
+                response = Response(DummyServiceNormal, code=code)
+                self.assertTrue(response.valid)
+                self.assertFalse(response.positive)
+                self.assertEqual(response.get_payload(), bytes([0x7F, 0x13, code]))
+
+        positive = Response(DummyServiceNormal, code=0)
+        self.assertTrue(positive.positive)
+        self.assertEqual(positive.get_payload(), b'\x53')
+
+    def test_make_payload_unknown_negative_code(self):
+        response = Response(DummyServiceNormal, code=0xF1)
+        self.assertFalse(response.positive)
+        self.assertEqual(response.code, 0xF1)
+        self.assertEqual(response.code_name, '241')
+        self.assertEqual(response.get_payload(), b'\x7F\x13\xF1')
+
+    def test_from_payload_unknown_negative_code_is_valid_and_negative(self):
+        response = Response.from_payload(b'\x7F\x3E\xF1')
+        self.assertTrue(response.valid)
+        self.assertFalse(response.positive)
+        self.assertEqual(response.code, 0xF1)
+        self.assertEqual(response.code_name, '241')
+
+    def test_from_payload_negative_with_positive_response_code_is_invalid(self):
+        response = Response.from_payload(b'\x7F\x3E\x00')
+        self.assertFalse(response.valid)
+        self.assertFalse(response.positive)
+        self.assertIn("0x00", response.invalid_reason)
+        self.assertEqual(response.code, 0)
+        self.assertEqual(response.code_name, 'PositiveResponse')
+
     def test_from_empty_payload(self):
         payload = b''
         response = Response.from_payload(payload)

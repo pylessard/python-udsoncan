@@ -114,8 +114,9 @@ class Response:
                 raise ValueError("Response code must be an integer between 0 and 0xFF")
             self.code = code
             self.code_name = Response.Code.get_name(code)
-            if not Response.Code.is_negative(code):
-                self.positive = True
+            # Only 0x00 is a positive response. Codes missing from ResponseCode (including
+            # vehicle-manufacturer-specific negative codes) are not positive responses.
+            self.positive = code == Response.Code.PositiveResponse
 
         if self.service is not None and self.code is not None:
             self.valid = True
@@ -213,6 +214,10 @@ class Response:
 
             response.code = int(payload[2])
             response.code_name = Response.Code.get_name(response.code)
+            if response.code == Response.Code.PositiveResponse:
+                response.valid = False
+                response.invalid_reason = "Response code 0x00 (PositiveResponse) is not allowed in a negative response"
+                return response
 
         response.valid = True
         response.invalid_reason = ""
