@@ -79,6 +79,18 @@ class TestResponse(UdsTest):
         self.assertEqual(response.code, 0x10)
         self.assertEqual(response.code_name, 'GeneralReject')
 
+def test_from_payload_negative_with_positive_response_code(self):
+        payload = b'\x7F\x10\x00'  # 0x10 = DiagnosticSessionControl, 0x00 = PositiveResponse
+        response = Response.from_payload(payload)
+        self.assertFalse(response.valid)
+        self.assertFalse(response.positive)
+        self.assertEqual(response.code, 0x00)
+        self.assertEqual(response.code_name, 'PositiveResponse')
+        self.assertEqual(
+            response.invalid_reason,
+            'Response code 0x00 (PositiveResponse) is not allowed in a negative response',
+        )
+
     def test_from_payload_custom_data_positive(self):
         payload = b'\x7E\x01\x12\x34\x56\x78'  # 0x3E = TesterPresent
         response = Response.from_payload(payload)
