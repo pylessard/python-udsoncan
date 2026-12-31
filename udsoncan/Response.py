@@ -214,6 +214,11 @@ class Response:
             response.code = int(payload[2])
             response.code_name = Response.Code.get_name(response.code)
 
+            if response.code == Response.Code.PositiveResponse:
+                response.valid = False
+                response.invalid_reason = "Response code 0x00 (PositiveResponse) is not allowed in a negative response"
+                return response
+
         response.valid = True
         response.invalid_reason = ""
         if len(payload) > data_start:
