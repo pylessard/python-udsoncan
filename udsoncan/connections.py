@@ -38,7 +38,7 @@ from udsoncan.Response import Response
 from udsoncan.exceptions import TimeoutException
 
 
-from typing import Optional, Tuple, cast
+from typing import Callable, Optional, Tuple, cast
 
 
 class BaseConnection(ABC):
@@ -157,6 +157,18 @@ class BaseConnection(ABC):
         """ Empty all unread data in the reception buffer.
 
         :returns: None
+        """
+        pass
+
+    def prepare_request(self) -> None:
+        """Prepare the connection for a new UDS request."""
+        self.empty_rxqueue()
+
+    def request_aborted(self) -> None:
+        """Notify the connection that the current UDS request was abandoned.
+
+        Connections with asynchronous transport activity can use this hook to
+        ensure that a subsequent request starts with a clean transport state.
         """
         pass
 
@@ -464,17 +476,29 @@ class PythonIsoTpConnection(BaseConnection):
 
     :param name: This name is included in the logger name so that its output can be redirected. The logger name will be ``Connection[<name>]``
     :type name: string
+    :param propagate_transport_errors: Automatically forward ISO-TP flow-control and
+        consecutive-frame timeout errors to the waiting receiver. The original ISO-TP
+        error handler is preserved. Disabled by default for backward compatibility.
+    :type propagate_transport_errors: bool
 
     """
 
     subconn: Union["PythonIsoTpV1Connection", "PythonIsoTpV2Connection"]
+    _original_error_handler: Optional[Callable[[Exception], None]]
 
     def __init__(self,
                  isotp_layer: Union["isotp.TransportLayerLogic", "isotp.TransportLayer"],
-                 name: Optional[str] = None
+                 name: Optional[str] = None,
+                 propagate_transport_errors: bool = False
                  ):
         BaseConnection.__init__(self, name)
         import isotp
+        self._propagate_transport_errors = propagate_transport_errors
+        self._original_error_handler = None
+        self._error_handler_installed = False
+        self._reset_before_next_request = False
+        self._transport_error_lock = threading.Lock()
+        self._accept_transport_errors = False
         if hasattr(isotp, '_major_version_'):    # isotp v2.x
             if isotp._major_version_ == 2:
                 if isinstance(isotp_layer, isotp.TransportLayer):   # This one has its own thread
@@ -489,21 +513,75 @@ class PythonIsoTpConnection(BaseConnection):
             self.subconn = PythonIsoTpV1Connection(isotp_layer, name)
 
     def open(self) -> "PythonIsoTpConnection":
-        self.subconn.open()
+        if self.is_open():
+            raise RuntimeError('Connection is already opened')
+
+        if self._propagate_transport_errors and not self._error_handler_installed:
+            self._original_error_handler = self.subconn.isotp_layer.error_handler
+            self.subconn.isotp_layer.error_handler = self._handle_transport_error
+            self._error_handler_installed = True
+        try:
+            self.subconn.open()
+        except Exception:
+            self._restore_error_handler()
+            raise
+        self._reset_before_next_request = False
+        with self._transport_error_lock:
+            self._accept_transport_errors = True
         return self
+
+    def _handle_transport_error(self, error: Exception) -> None:
+        try:
+            if self._original_error_handler is not None:
+                self._original_error_handler(error)
+        finally:
+            # Not all ISO-TP errors abort a transmission or reception.
+            if isinstance(error, (isotp.FlowControlTimeoutError, isotp.ConsecutiveFrameTimeoutError)):
+                self.transport_error(error)
+
+    def _restore_error_handler(self) -> None:
+        if self._error_handler_installed:
+            if self.subconn.isotp_layer.error_handler == self._handle_transport_error:
+                self.subconn.isotp_layer.error_handler = self._original_error_handler
+            self._original_error_handler = None
+            self._error_handler_installed = False
 
     def __enter__(self) -> "PythonIsoTpConnection":
         self.subconn.__enter__()
         return self
 
     def __exit__(self, type, value, traceback) -> None:
-        return self.subconn.__exit__(type, value, traceback)
+        self.close()
 
     def is_open(self) -> bool:
         return self.subconn.is_open()
 
     def close(self) -> None:
-        return self.subconn.close()
+        # Stop accepting forwarded errors before stopping the worker and
+        # clearing its queues. Do not hold this lock while joining the worker:
+        # its callback may be in the process of forwarding an error.
+        with self._transport_error_lock:
+            self._accept_transport_errors = False
+        try:
+            self.subconn.close()
+        finally:
+            self._restore_error_handler()
+
+    def request_aborted(self) -> None:
+        # A failed UDS request can leave an ISO-TP transmission or reception
+        # active. Do not let a later error or queued frame from it cross the
+        # request boundary.
+        self._reset_before_next_request = True
+
+    def prepare_request(self) -> None:
+        if self._reset_before_next_request:
+            self.check_connection_opened()
+            # Stop and join the transport worker before resetting its state.
+            # Defer this until the next request so reporting the initial error
+            # is not delayed by stopping/restarting the transport threads.
+            self.close()
+            self.open()
+        self.empty_rxqueue()
 
     def specific_send(self, payload: bytes, timeout: Optional[float] = None) -> None:
         self.subconn.specific_send(payload, timeout)
@@ -517,16 +595,34 @@ class PythonIsoTpConnection(BaseConnection):
     def empty_txqueue(self) -> None:
         return self.subconn.empty_txqueue()
 
+    def transport_error(self, error: Exception) -> None:
+        """Forward an ISO-TP error from an error handler to the waiting receiver.
+
+        Call this from the transport layer's error_handler callback for errors
+        that should abort the current request. Do not manually forward the same
+        timeout errors if propagate_transport_errors=True. The exception will be raised by
+        wait_frame when exception=True. Works with can-isotp v1.x and v2.x.
+        Errors forwarded outside an open connection are ignored.
+
+        :param error: The exception to forward.
+        """
+        with self._transport_error_lock:
+            if self._accept_transport_errors:
+                self.subconn.transport_error(error)
+
 
 class PythonIsoTpV2Connection(BaseConnection):
 
     isotp_layer: "isotp.TransportLayer"
     opened: bool
+    _error_queue: "queue.Queue[Exception]"
+    _error_check_interval = 0.01  # seconds
 
     def __init__(self, isotp_layer: "isotp.TransportLayer", name: Optional[str] = None):
         BaseConnection.__init__(self, name)
         self.opened = False
         self.isotp_layer = isotp_layer
+        self._error_queue = queue.Queue()
 
         assert isinstance(self.isotp_layer, isotp.TransportLayer), 'isotp_layer must be a valid isotp.TransportLayer '
 
@@ -558,24 +654,58 @@ class PythonIsoTpV2Connection(BaseConnection):
     def specific_wait_frame(self, timeout: Optional[float] = None) -> Optional[bytes]:
         self.check_connection_opened()
 
-        frame = self.isotp_layer.recv(block=True, timeout=timeout)
-        if frame is None:
-            raise TimeoutException(timeout)
+        if timeout is not None and timeout < 0:
+            raise ValueError("'timeout' must be a non-negative number")
 
-        return bytes(frame)
+        deadline = None if timeout is None else time.monotonic() + timeout
+
+        # can-isotp's recv() only wakes for complete payloads. Wait in bounded
+        # intervals so reported errors can interrupt even an indefinite wait,
+        # without touching the transport layer's internal receive queue.
+        self._raise_pending_transport_error()
+        while True:
+            wait_time = self._error_check_interval
+            if deadline is not None:
+                wait_time = max(0.0, min(wait_time, deadline - time.monotonic()))
+
+            frame = self.isotp_layer.recv(block=True, timeout=wait_time)
+            # A transport error may have arrived while recv() was waiting.
+            # Do not let a returned payload mask an error already queued.
+            self._raise_pending_transport_error()
+            if frame is not None:
+                return bytes(frame)
+
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutException(timeout)
+
+    def _raise_pending_transport_error(self) -> None:
+        try:
+            error = self._error_queue.get_nowait()
+        except queue.Empty:
+            return
+
+        raise error
 
     def empty_rxqueue(self) -> None:
         self.isotp_layer.stop_receiving()
         self.isotp_layer.clear_rx_queue()
+        while True:
+            try:
+                self._error_queue.get_nowait()
+            except queue.Empty:
+                break
 
     def empty_txqueue(self) -> None:
         self.isotp_layer.stop_sending()
         self.isotp_layer.clear_tx_queue()
 
+    def transport_error(self, error: Exception) -> None:
+        self._error_queue.put(error)
+
 
 class PythonIsoTpV1Connection(BaseConnection):
     toIsoTPQueue: "queue.Queue[Union[bytearray, bytes]]"
-    fromIsoTPQueue: "queue.Queue[Union[bytearray, bytes]]"
+    fromIsoTPQueue: "queue.Queue[Union[bytearray, bytes, Exception]]"
     rxthread: Optional[threading.Thread]
     exit_requested: bool
     opened: bool
@@ -614,12 +744,12 @@ class PythonIsoTpV1Connection(BaseConnection):
         return self.opened
 
     def close(self) -> None:
-        self.empty_rxqueue()
-        self.empty_txqueue()
         self.exit_requested = True
         if self.rxthread is not None:
             self.rxthread.join()
         self.isotp_layer.reset()
+        self.empty_rxqueue()
+        self.empty_txqueue()
         self.opened = False
         self.logger.info('Connection closed')
 
@@ -631,14 +761,23 @@ class PythonIsoTpV1Connection(BaseConnection):
 
         try:
             frame = self.fromIsoTPQueue.get(block=True, timeout=timeout)
-            # isotp.protocol.TransportLayer uses bytearray. udsoncan is strict on bytes format
-            return bytes(frame)
         except queue.Empty:
             raise TimeoutException(timeout)
 
+        if isinstance(frame, Exception):
+            raise frame
+        # isotp.protocol.TransportLayer uses bytearray. udsoncan is strict on bytes format
+        return bytes(frame)
+
+    def transport_error(self, error: Exception) -> None:
+        self.fromIsoTPQueue.put(error)
+
     def empty_rxqueue(self) -> None:
-        while not self.fromIsoTPQueue.empty():
-            self.fromIsoTPQueue.get()
+        while True:
+            try:
+                self.fromIsoTPQueue.get_nowait()
+            except queue.Empty:
+                break
 
     def empty_txqueue(self) -> None:
         while not self.toIsoTPQueue.empty():
@@ -653,7 +792,9 @@ class PythonIsoTpV1Connection(BaseConnection):
                 self.isotp_layer.process()
 
                 while self.isotp_layer.available():
-                    self.fromIsoTPQueue.put(self.isotp_layer.recv())
+                    frame = self.isotp_layer.recv()
+                    if frame is not None:
+                        self.fromIsoTPQueue.put(frame)
 
                 time.sleep(self.isotp_layer.sleep_time())
 

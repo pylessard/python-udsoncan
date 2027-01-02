@@ -37,6 +37,67 @@ PythonIsoTpConnection
 #####################
 
 .. autoclass:: udsoncan.connections.PythonIsoTpConnection
+    :members: transport_error
+
+Forwarding transport errors
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default, the ISO-TP error handler is independent of the UDS client.
+To automatically forward flow-control and consecutive-frame timeout errors,
+enable the following option when constructing the connection:
+
+.. code-block:: python
+
+    conn = PythonIsoTpConnection(stack, propagate_transport_errors=True)
+
+The connection preserves the existing ISO-TP error handler and restores it
+when closed. Errors reported outside an open connection are ignored, and
+attempting to open an already open connection raises ``RuntimeError``
+without changing the installed handler. Other ISO-TP errors are not
+automatically forwarded since not all of them abort a transmission or
+reception.
+
+Alternatively, applications can explicitly forward errors that should abort
+a request using ``PythonIsoTpConnection.transport_error()``. Both methods work
+with v1.x and v2.x of ``can-isotp``. Do not manually forward the same timeout
+errors when automatic propagation is enabled.
+
+For example, when constructing the ISO-TP stack in
+:ref:`example_using_python_can`, pass the following function as its
+``error_handler`` argument (and define ``conn`` before opening the connection):
+
+.. code-block:: python
+
+    def error_handler(error):
+        # Only forward errors that should abort the current request.
+        if isinstance(error, (isotp.FlowControlTimeoutError,
+                              isotp.ConsecutiveFrameTimeoutError)):
+            conn.transport_error(error)
+
+The callback can run in a different thread. Forwarded errors are queued and
+raised by the waiting receiver when ``exception=True`` (as used by the UDS
+client). Pending errors are discarded when the receive queue is cleared.
+Errors reported by a synchronous blocking send may still be raised directly
+by the transport layer. Errors not forwarded by the application retain the
+existing error reporting behavior.
+
+Request recovery
+~~~~~~~~~~~~~~~~
+
+When a UDS client abandons a request, the ISO-TP stack may still be transmitting
+or receiving. Before the next UDS request, the connection stops and resets
+the previous transport activity and reopens the transport. This applies to
+both automatic and manual error forwarding, including ordinary UDS timeouts.
+Recovery is deferred to the next request so raising the first error is not
+delayed by stopping and restarting the transport threads. This does not
+cancel a remote ECU operation or distinguish late responses sent by the ECU.
+The connection is intended for sequential UDS requests whose transmissions
+have completed. In particular, if using a suppressed positive response without
+waiting for a negative response, the caller must ensure that the earlier
+transmission has finished before sending another request. A deferred transport
+error from the earlier transmission cannot reliably be associated with its
+original request. In v2, if an error is queued while waiting for a payload,
+the pending error takes precedence over that payload.
 
 SyncAioIsotpConnection
 ######################
